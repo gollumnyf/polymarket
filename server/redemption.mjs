@@ -8,7 +8,7 @@ const FAILED=new Set(['STATE_FAILED','STATE_INVALID']);
 export class LiveRedemption {
   constructor(engine){
     this.engine=engine;this.store=engine.store;this.venue=engine.venue;
-    this.db=this.store.db;this.task=null;this.nextCheck=0;this.lastBalance=0;
+    this.db=this.store.db;this.task=null;this.nextCheck=0;this.lastBalance=0;this.peers=[];
     this.db.exec(`CREATE TABLE IF NOT EXISTS live_redemptions(
       order_id TEXT PRIMARY KEY REFERENCES orders(id), wallet TEXT NOT NULL, market_version TEXT NOT NULL,
       status TEXT NOT NULL CHECK(status IN ('waiting','submitting','submitted','confirmed','failed','uncertain')),
@@ -48,15 +48,15 @@ export class LiveRedemption {
       .run(status,message,id??null,hash??null,now+delay,now,job.order_id);
   }
   matchingPeerRedemption(job){
-    if(!this.peer)return null;
     // A v1 redemption covers the condition. A v2 redemption covers one position.
     const match=job.market_version==='v1'?'o.condition_id=?':'o.asset_id=?';
-    return this.peer.db.prepare(`SELECT r.status,r.transaction_id,r.transaction_hash
+    const matches=this.peers.map(peer=>peer.db.prepare(`SELECT r.status,r.transaction_id,r.transaction_hash
       FROM live_redemptions r JOIN orders o ON r.order_id=o.id
       WHERE r.wallet=? AND r.market_version=? AND ${match}
         AND r.status IN ('submitting','submitted','confirmed','uncertain')
       ORDER BY r.updated_at DESC LIMIT 1`).get(job.wallet,job.market_version,
-        job.market_version==='v1'?job.condition_id:job.asset_id);
+        job.market_version==='v1'?job.condition_id:job.asset_id)).filter(Boolean);
+    return matches.find(row=>row.status==='confirmed')??matches.find(row=>row.status==='submitted')??matches[0]??null;
   }
   usePeerRedemption(job){
     const peer=this.matchingPeerRedemption(job);

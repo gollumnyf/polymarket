@@ -3,7 +3,7 @@ import { Activity, ArrowUpRight, BarChart3, Grid2X2, Layers3, Settings2, Zap } f
 import {PAGES} from './pages.mjs';
 
 const icons={previous:Layers3,'loss-follow':Activity,'streak-reverse':Activity,'streak-reverse-two':Activity,
-  'previous-live':Zap,'loss-follow-live':Zap,'market-history':Grid2X2,reports:BarChart3,'reports-live':BarChart3};
+  'previous-live':Zap,'loss-follow-live':Zap,'streak-reverse-live':Zap,'market-history':Grid2X2,reports:BarChart3,'reports-live':BarChart3};
 
 export default function Sidebar({ active, onNavigate, onConnection }) {
   const navigate = onNavigate || (page => location.assign('/' + page));
@@ -13,7 +13,7 @@ export default function Sidebar({ active, onNavigate, onConnection }) {
       className={'nav-item nav-item-caption' + (active === page ? ' selected' : '')}
       onClick={() => navigate(page)} aria-current={active === page ? 'page' : undefined}>
       <Icon size={18}/><span className="nav-text"><span>{label}</span><small>{page}</small></span>
-      {['previous-live','loss-follow-live','reports-live'].includes(page) && <span className="nav-tag">LIVE</span>}
+      {page.endsWith('-live') && <span className="nav-tag">LIVE</span>}
     </button>;
   };
   return <aside className="sidebar">

@@ -1,13 +1,13 @@
 import React from 'react';
 
-export default function PreviousStrategySummary({live=false,streakReverse=0}){
+export default function PreviousStrategySummary({live=false,streakReverse=0,waitForReversal=false}){
   const streakLabel=streakReverse===2?'两场':'三场';
   if(streakReverse)return <section className="previous-strategy-summary" aria-label={`${streakLabel}同向反买策略说明`}>
     <h3>策略说明</h3>
     <ol>
       <li>紧邻前{streakLabel}全为 UP 时买 DOWN，全为 DOWN 时买 UP。官方结果优先，未结算可用已保存的同源预测。</li>
-      <li>连续同向期间，本盘成交失利后跳过下一场。之后重新检查最近{streakLabel}。</li>
-      <li>开盘 15 秒内每场最多买一次。卖一须在 0.40–0.65，逐档成交价最高 0.65，按真实深度和手续费模拟成交。</li>
+      <li>{waitForReversal?'成交后暂停新单，直到成交场次或后续场次出现反向结果。该反向场次可以作为第一场，重新等连续三场同向。':'连续同向期间，本盘成交失利后跳过下一场。之后重新检查最近'+streakLabel+'。'}</li>
+      <li>开盘 15 秒内每场最多买一次。卖一须在 0.40–0.65，逐档成交价最高 0.65。按真实深度和手续费核算，{live?'实盘提交全额成交或取消订单。':'模拟盘按盘口模拟成交。'}</li>
       <li>每笔固定投入 10 pUSD，持有至官方结算。余额、单笔上限与累计止损独立计算。</li>
     </ol>
   </section>;

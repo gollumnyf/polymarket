@@ -352,7 +352,7 @@ test('dashboard routes replay identical shared chart history, target, range and 
   const paper=new Engine(store,{readiness:()=>({enabled:false})}),live=new Engine(store,{readiness:()=>({enabled:false})});
   const seed={time:now-1000,price:74050,oracleWindow:60};
   store.tick(seed.time,seed.price,'polymarket',seed.oracleWindow);
-  const server=createApp(paper,{previousEngine:paper,previousLiveEngine:live,streakReverseEngine:paper,twoRoundReverseEngine:paper,chart:{feed,opening,range,store}}).listen(0,'127.0.0.1');
+  const server=createApp(paper,{previousEngine:paper,previousLiveEngine:live,streakReverseEngine:paper,reversalWaitEngine:paper,chart:{feed,opening,range,store}}).listen(0,'127.0.0.1');
   await new Promise(resolve=>server.once('listening',resolve));
   const abort=new AbortController();
   t.after(()=>{abort.abort();server.closeAllConnections();server.close();store.close();});

@@ -52,16 +52,15 @@ test('market boundary is checked again before the relayer request',async t=>{
   assert.deepEqual(calls,[]);
 });
 
-test('two real ledgers sharing a wallet reuse the same redemption transaction',async t=>{
-  const a=fixture(t),b=fixture(t);
-  a.worker.peer=b.worker;b.worker.peer=a.worker;
-  a.worker.tick();b.worker.tick();
-  await Promise.all([a.worker.task,b.worker.task]);
-  assert.equal([...a.calls,...b.calls].filter(call=>call==='submit').length,1);
-  a.time(106000);b.time(106000);
-  a.worker.tick();b.worker.tick();
-  await Promise.all([a.worker.task,b.worker.task]);
-  assert.equal(a.worker.snapshot().counts.confirmed,1);
-  assert.equal(b.worker.snapshot().counts.confirmed,1);
-  assert.equal([...a.calls,...b.calls].filter(call=>call==='submit').length,1);
+test('three real ledgers sharing a wallet reuse the same redemption transaction',async t=>{
+  const ledgers=Array.from({length:3},()=>fixture(t));
+  for(const item of ledgers)item.worker.peers=ledgers.filter(peer=>peer!==item).map(peer=>peer.worker);
+  const submitted=()=>ledgers.flatMap(item=>item.calls).filter(call=>call==='submit').length;
+  for(const item of ledgers)item.worker.tick();
+  await Promise.all(ledgers.map(item=>item.worker.task));
+  assert.equal(submitted(),1);
+  for(const item of ledgers){item.time(106000);item.worker.tick();}
+  await Promise.all(ledgers.map(item=>item.worker.task));
+  for(const item of ledgers)assert.equal(item.worker.snapshot().counts.confirmed,1);
+  assert.equal(submitted(),1);
 });

@@ -44,7 +44,7 @@ test('the longest run shows both directions on a tie and none before results are
   assert.deepEqual(arrangeMarketHistory([tiles.at(-1),tile(5,null)],start).longest,{length:0,directions:[]});
 });
 
-function fixture(t){
+function fixture(t,{verifyPreviousDay=false}={}){
   const shared=new RangeStore(':memory:'),archive=new Store(':memory:');
   let now=(start+900)*1000,allowed=true,events=[],outcomes=[],prices=[];
   const calls=[];
@@ -68,12 +68,42 @@ function fixture(t){
       return prices.find(pair=>pair.round===order.round);
     },
   };
-  const settings={sources:[archive],canRefresh:()=>allowed,now:()=>now};
+  const settings={sources:[archive],canRefresh:()=>allowed,now:()=>now,verifyPreviousDay};
   const history=new MarketHistory(shared,venue,settings);
   t.after(()=>{history.close();archive.close();shared.close();});
   return {shared,archive,history,settings,venue,calls,setAllowed:value=>{allowed=value;},
     setEvents:value=>{events=value;},setOutcomes:value=>{outcomes=value;},setPrices:value=>{prices=value;},advance:ms=>{now+=ms;}};
 }
+
+test('background polling verifies the previous Beijing day without a page read, retries and rolls over at midnight',async t=>{
+  const {history,shared,calls,setAllowed,setEvents,setOutcomes,advance}=fixture(t,{verifyPreviousDay:true});
+  const day=86400,late=start+day-300;
+  const insert=shared.db.prepare(`INSERT INTO market_history_cache (round,status,result,open,close,checked_at,verified_at)
+    VALUES (?,'resolved','UP',100,101,1,1)`);
+  const fillDayExcept=(first,missing)=>shared.transaction(()=>{
+    for(let round=first;round<first+day;round+=300)if(!missing.includes(round))insert.run(round);
+  });
+  fillDayExcept(start,[start,late]);
+  advance((day-900)*1000);
+  setEvents([event(start),event(late)]);setOutcomes([resolved(start)]);
+  setAllowed(false);assert.equal(history.poll(),null);assert.deepEqual(calls,[]);
+  setAllowed(true);await history.poll();
+  assert.deepEqual(calls[0],['events',[slug(start),slug(late)]]);
+  const verified=round=>shared.db.prepare('SELECT verified_at FROM market_history_cache WHERE round=?').get(round)?.verified_at;
+  assert.ok(verified(start));assert.equal(verified(late),null);
+  advance(59999);assert.equal(history.poll(),null);
+  setOutcomes([resolved(late)]);advance(1);await history.poll();
+  assert.deepEqual(calls[2],['events',[slug(late)]]);
+  assert.ok(verified(late));
+  advance(60000);assert.equal(history.poll(),null);
+  const nextDay=start+day;
+  fillDayExcept(nextDay,[nextDay]);
+  setEvents([event(nextDay)]);setOutcomes([resolved(nextDay)]);
+  advance((day-120)*1000-1);assert.equal(history.poll(),null);
+  advance(1);await history.poll();
+  assert.deepEqual(calls[4],['events',[slug(nextDay)]]);
+  assert.ok(verified(nextDay));
+});
 
 test('saved market rows show immediately and become final only after an official check',async t=>{
   const {shared,archive,history,settings,venue,calls,setAllowed,setEvents,setOutcomes}=fixture(t);

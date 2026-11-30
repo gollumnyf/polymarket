@@ -16,10 +16,11 @@ const predictionPriority=['polymarket_event_metadata','polymarket_crypto_price',
 function indexRows(rows){return new Map(rows.map(row=>[row.round,row]));}
 
 export class MarketHistory {
-  constructor(store,venue,{sources=[],canRefresh=()=>true,now=Date.now}={}){
+  constructor(store,venue,{sources=[],canRefresh=()=>true,now=Date.now,verifyPreviousDay=false}={}){
     this.store=store;this.venue=venue;this.stores=[...new Set([store,...sources])];
     this.now=now;this.canRefresh=canRefresh;this.pending=new Map();this.closed=false;
     this.inflight=null;this.controller=null;this.retryAfter=0;this.error=null;
+    this.verifyPreviousDay=verifyPreviousDay;this.nextPreviousDayScan=0;
     store.db.exec(`CREATE TABLE IF NOT EXISTS market_history_cache (
       round INTEGER PRIMARY KEY, status TEXT NOT NULL,
       result TEXT CHECK(result IN ('UP','DOWN')), open REAL, close REAL,
@@ -27,6 +28,25 @@ export class MarketHistory {
     )`);
     if(!store.db.prepare('PRAGMA table_info(market_history_cache)').all().some(column=>column.name==='close_source'))
       store.db.exec('ALTER TABLE market_history_cache ADD COLUMN close_source TEXT');
+  }
+
+  queueUnverified(round,cache,now){
+    if(!this.closed&&cache?.verified_at==null&&now-(cache?.checked_at??-Infinity)>=RETRY_MS&&!this.inflight?.rounds.includes(round))
+      this.pending.set(round,now+LEASE_MS);
+  }
+
+  queuePreviousDay(now){
+    const midnight=dateStart(dateKey(now));
+    const end=midnight/1000,start=end-DAY_MS/1000;
+    const cached=indexRows(this.store.db.prepare('SELECT round,checked_at,verified_at FROM market_history_cache WHERE round>=? AND round<?').all(start,end));
+    let complete=true;
+    for(let round=start;round<end;round+=ROUND_SECONDS){
+      const cache=cached.get(round);
+      if(cache?.verified_at!=null)continue;
+      complete=false;
+      this.queueUnverified(round,cache,now);
+    }
+    this.nextPreviousDayScan=complete?midnight+DAY_MS:Math.min(now+RETRY_MS,midnight+DAY_MS);
   }
 
   read(date=dateKey(this.now())){
@@ -51,8 +71,7 @@ export class MarketHistory {
           closeSource:cache.close_source??eventSource,verifiedAt:cache.verified_at});
         continue;
       }
-      if(!this.closed&&now-(cache?.checked_at??-Infinity)>=RETRY_MS&&!this.inflight?.rounds.includes(round))
-        this.pending.set(round,now+LEASE_MS);
+      this.queueUnverified(round,cache,now);
 
       const rows=[cache,...history.map(rows=>rows.get(round))].filter(Boolean);
       const vote=votes.get(round);
@@ -77,8 +96,9 @@ export class MarketHistory {
   }
 
   poll(){
-    if(this.closed||this.inflight||!this.canRefresh()||this.now()<this.retryAfter)return null;
     const now=this.now();
+    if(this.closed||this.inflight||!this.canRefresh()||now<this.retryAfter)return null;
+    if(this.verifyPreviousDay&&now>=this.nextPreviousDayScan)this.queuePreviousDay(now);
     for(const [round,until] of this.pending)if(until<=now)this.pending.delete(round);
     const rounds=[...this.pending.keys()].slice(0,BATCH_SIZE);
     if(!rounds.length)return null;

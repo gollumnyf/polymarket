@@ -407,10 +407,11 @@ export class Store {
       ${mode ? 'AND mode=?' : ''} ORDER BY round`).all(...(mode ? [mode] : [])).map(r => this.readOrder(r));
   }
   orders(mode, limit = 200) { return this.db.prepare('SELECT * FROM orders WHERE mode=? ORDER BY round DESC LIMIT ?').all(mode, limit).map(r => this.readOrder(r)); }
-  recentFilledOrders(mode,session,limit,{ignoreVoid=false,beforeRound=Number.MAX_SAFE_INTEGER}={}){
+  recentFilledOrders(mode,session,limit,{ignoreVoid=false,beforeRound=Number.MAX_SAFE_INTEGER,strategyVersion=null}={}){
     return this.db.prepare(`SELECT * FROM orders WHERE mode=? AND session=? AND round<? AND shares>0
       AND status IN ('open','won','lost','void') ${ignoreVoid?"AND status<>'void'":''}
-      ORDER BY round DESC LIMIT ?`).all(mode,session,beforeRound,limit).map(row=>this.readOrder(row));
+      ${strategyVersion==null?'':'AND strategy_version=?'} ORDER BY round DESC LIMIT ?`)
+      .all(mode,session,beforeRound,...(strategyVersion==null?[]:[strategyVersion]),limit).map(row=>this.readOrder(row));
   }
   orderCount(mode) { return this.db.prepare('SELECT COUNT(*) AS total FROM orders WHERE mode=?').get(mode).total; }
   historyVersion(mode) {

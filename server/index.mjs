@@ -22,7 +22,7 @@ import {tradingReport} from './reports.mjs';
 import {serveUiStream} from './ui-stream.mjs';
 import {MarketHistory} from './market-history.mjs';
 
-export function createApp(engine, { history = new RoundHistory(engine.venue, { store: engine.store }),onShutdown=null,rangeEngine=null,previousEngine=null,previousLiveEngine=null,lossFollowEngine=null,lossFollowLiveEngine=null,streakReverseEngine=null,twoRoundReverseEngine=null,adaptiveObserver=null,allowedModes=['paper','live'],legacyRangeLiveRetired=false,chart=null,marketHistory=null } = {}) {
+export function createApp(engine, { history = new RoundHistory(engine.venue, { store: engine.store }),onShutdown=null,rangeEngine=null,previousEngine=null,previousLiveEngine=null,lossFollowEngine=null,lossFollowLiveEngine=null,streakReverseEngine=null,streakReverseLiveEngine=null,reversalWaitEngine=null,adaptiveObserver=null,allowedModes=['paper','live'],legacyRangeLiveRetired=false,chart=null,marketHistory=null } = {}) {
   const app = express();
   app.disable('x-powered-by');
   if(rangeEngine)app.use('/range',createApp(rangeEngine,{onShutdown,adaptiveObserver,allowedModes:['paper'],chart}));
@@ -31,7 +31,8 @@ export function createApp(engine, { history = new RoundHistory(engine.venue, { s
   if(lossFollowEngine)app.use('/loss-follow',createApp(lossFollowEngine,{history:lossFollowEngine.history,onShutdown,allowedModes:['paper'],chart}));
   if(lossFollowLiveEngine)app.use('/loss-follow-live',createApp(lossFollowLiveEngine,{history:lossFollowLiveEngine.history,onShutdown,allowedModes:['live'],chart}));
   if(streakReverseEngine)app.use('/streak-reverse',createApp(streakReverseEngine,{history:streakReverseEngine.history,onShutdown,allowedModes:['paper'],chart}));
-  if(twoRoundReverseEngine)app.use('/streak-reverse-two',createApp(twoRoundReverseEngine,{history:twoRoundReverseEngine.history,onShutdown,allowedModes:['paper'],chart}));
+  if(streakReverseLiveEngine)app.use('/streak-reverse-live',createApp(streakReverseLiveEngine,{history:streakReverseLiveEngine.history,onShutdown,allowedModes:['live'],chart}));
+  if(reversalWaitEngine)app.use('/streak-reverse-two',createApp(reversalWaitEngine,{history:reversalWaitEngine.history,onShutdown,allowedModes:['paper'],chart}));
   app.use('/gam',(req,res)=>res.status(410).json({error:'GAM 均值方差模块已移除'}));
   app.use('/lead',(req,res)=>res.status(410).json({error:'行情领先与配对模块已移除'}));
   app.use('/bollinger',(_req,res)=>res.status(410).json({error:'布林模拟已下线，历史数据库已保留'}));
@@ -246,18 +247,22 @@ async function main() {
   const streakReverseStore=new Store(resolve(root,'data/streak-reverse.sqlite'));
   const streakReverseVenue=new Polymarket({priceFeed,officialOpeningOnly:true,deferOpeningPrice:true});
   const streakReverseEngine=new StreakReverseEngine(streakReverseStore,streakReverseVenue,{source:previousEngine,marketStore:rangeStore});
-  const twoRoundReverseStore=new Store(resolve(root,'data/streak-reverse-two.sqlite'));
-  const twoRoundReverseVenue=new Polymarket({priceFeed,officialOpeningOnly:true,deferOpeningPrice:true});
-  const twoRoundReverseEngine=new StreakReverseEngine(twoRoundReverseStore,twoRoundReverseVenue,{source:previousEngine,marketStore:rangeStore,streakRounds:2});
+  const streakReverseLiveStore=new Store(resolve(root,'data/streak-reverse-live.sqlite'));
+  const streakReverseLiveVenue=new Polymarket({priceFeed,officialOpeningOnly:true,deferOpeningPrice:true});
+  const streakReverseLiveEngine=new StreakReverseEngine(streakReverseLiveStore,streakReverseLiveVenue,{
+    mode:'live',source:previousEngine,marketStore:rangeStore,initialConfig:streakReverseStore.account('paper').config});
+  streakReverseLiveEngine.redemption=new LiveRedemption(streakReverseLiveEngine);
+  const reversalWaitStore=new Store(resolve(root,'data/streak-reverse-two.sqlite'));
+  const reversalWaitVenue=new Polymarket({priceFeed,officialOpeningOnly:true,deferOpeningPrice:true});
+  const reversalWaitEngine=new StreakReverseEngine(reversalWaitStore,reversalWaitVenue,{source:previousEngine,marketStore:rangeStore,waitForReversal:true});
   const lossFollowLiveStore=new Store(resolve(root,'data/loss-follow-live.sqlite'));
   const lossFollowLiveVenue=new Polymarket({priceFeed,officialOpeningOnly:true,deferOpeningPrice:true});
   const lossFollowLiveEngine=new LossFollowEngine(lossFollowLiveStore,lossFollowLiveVenue,{
     mode:'live',source:previousEngine,marketStore:rangeStore,initialConfig:previousLiveStore.account('live').config});
   lossFollowLiveEngine.redemption=new LiveRedemption(lossFollowLiveEngine);
-  const redemptionWorkers=[previousLiveEngine.redemption,lossFollowLiveEngine.redemption];
-  redemptionWorkers[0].peer=redemptionWorkers[1];
-  redemptionWorkers[1].peer=redemptionWorkers[0];
-  const tradingEngines=[previousLiveEngine,lossFollowLiveEngine,previousEngine,lossFollowEngine,streakReverseEngine,twoRoundReverseEngine];
+  const redemptionWorkers=[previousLiveEngine.redemption,lossFollowLiveEngine.redemption,streakReverseLiveEngine.redemption];
+  for(const worker of redemptionWorkers)worker.peers=redemptionWorkers.filter(peer=>peer!==worker);
+  const tradingEngines=[previousLiveEngine,lossFollowLiveEngine,streakReverseLiveEngine,previousEngine,lossFollowEngine,streakReverseEngine,reversalWaitEngine];
   let closing=false;
   const chartOpening=new ChartOpening({onSpec:(spec,round)=>{if(!closing)priceFeed.connect(spec,round);}});
   const chartRange=new ChartRange(rangeEngine,priceFeed);
@@ -269,8 +274,8 @@ async function main() {
     engine.canRunBackground=canRunBackground;
     if(engine.history)engine.history.canRefresh=canRunBackground;
   }
-  const marketHistory=new MarketHistory(rangeStore,previousVenue,{sources:[previousStore,previousLiveStore],canRefresh:canRunBackground});
-  const app = createApp(previousEngine,{onShutdown:close,previousEngine,previousLiveEngine,lossFollowEngine,lossFollowLiveEngine,streakReverseEngine,twoRoundReverseEngine,allowedModes:[],legacyRangeLiveRetired:true,chart:{feed:priceFeed,opening:chartOpening,range:chartRange,store:rangeStore},marketHistory});
+  const marketHistory=new MarketHistory(rangeStore,previousVenue,{sources:[previousStore,previousLiveStore],canRefresh:canRunBackground,verifyPreviousDay:true});
+  const app = createApp(previousEngine,{onShutdown:close,previousEngine,previousLiveEngine,lossFollowEngine,lossFollowLiveEngine,streakReverseEngine,streakReverseLiveEngine,reversalWaitEngine,allowedModes:[],legacyRangeLiveRetired:true,chart:{feed:priceFeed,opening:chartOpening,range:chartRange,store:rangeStore},marketHistory});
   app.get(['/','/paper','/momentum','/momentum/'],(_req,res)=>res.redirect('/previous'));
   app.use('/copy',(_req,res)=>res.status(410).json({error:'跟单观察盘已移除'}));
   app.get(['/live','/live/'],(_req,res)=>res.redirect('/previous-live'));
@@ -339,7 +344,7 @@ async function main() {
     const deadline = Date.now() + 25000;
     while ((engines.some(current=>current.history?.inflight||current.busy||current.entryBusy||current.spotTask||current.displayBalanceTask||current.marketPrefetchTask||current.voteTask||current.backfillTask||current.settlementTask||current.redemption?.task||current.roundPredictionTasks.size)) && Date.now() < deadline) await new Promise(r => setTimeout(r, 100));
     priceFeed.close();
-    for(const ledger of [store,previousStore,previousLiveStore,lossFollowStore,lossFollowLiveStore,streakReverseStore,twoRoundReverseStore,rangeStore])ledger.close();
+    for(const ledger of [store,previousStore,previousLiveStore,lossFollowStore,lossFollowLiveStore,streakReverseStore,streakReverseLiveStore,reversalWaitStore,rangeStore])ledger.close();
     process.exit(0);
   }
   process.on('SIGINT', close); process.on('SIGTERM', close);
