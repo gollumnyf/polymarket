@@ -245,7 +245,8 @@ export class Polymarket {
       changePercent: currentOpen == null ? null : (latest.price - currentOpen) / currentOpen * 100,
       direction: signalDirection(currentOpen, latest.price), signalRule: 'current_round_open',
       referencePrice: currentOpen, source: spec.label, sourceId: 'polymarket',
-      windowSeconds: spec.seconds, at: latest.time, receivedAt: this.now(),openingSource:this.officialOpeningOnly?'polymarket_official':null };
+      windowSeconds: spec.seconds, at: latest.time, receivedAt: this.now(), quoteTransport: latest.transport ?? null,
+      openingSource:this.officialOpeningOnly?'polymarket_official':null };
   }
   async openingPrice(event, start, spec) {
     const metadataPrice = event?.eventMetadata?.priceToBeat;

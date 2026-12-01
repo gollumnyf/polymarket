@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_CONFIG } from './strategy.mjs';
+import { DEFAULT_CONFIG, DEFAULT_OPEN_ENTRY_SECONDS } from './strategy.mjs';
 import { EARLY_SIGNAL_TOLERANCE } from './round-signals.mjs';
 import {mergeHistoricalRound} from './history-record.mjs';
 
@@ -62,19 +62,29 @@ export class Store {
   migrate(path) {
     const table=this.db.prepare("SELECT name FROM sqlite_master WHERE name='schema_migrations'").get();
     const version=table?this.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version:0;
-    if(version>12)throw new Error('数据库版本高于当前程序，禁止降级打开');
-    if(version===12)return;
+    if(version>13)throw new Error('数据库版本高于当前程序，禁止降级打开');
+    if(version===13)return;
     if(version<10)this.migrateEntryReason(path);
     this.transaction(()=>{
       if(version<11){
         this.ensureConfigColumns();
         this.db.prepare('INSERT INTO schema_migrations(version,applied_at) VALUES (11,?)').run(Date.now());
       }
-      this.db.exec(schema);
-      if(!this.db.prepare('PRAGMA table_info(orders)').all().some(c=>c.name==='strategy_version'))
-        this.db.exec('ALTER TABLE orders ADD COLUMN strategy_version TEXT REFERENCES strategy_versions(id)');
-      this.db.exec('CREATE INDEX IF NOT EXISTS orders_strategy_version ON orders(mode,strategy_version,round)');
-      this.db.prepare('INSERT INTO schema_migrations(version,applied_at) VALUES (12,?)').run(Date.now());
+      if(version<12){
+        this.db.exec(schema);
+        if(!this.db.prepare('PRAGMA table_info(orders)').all().some(c=>c.name==='strategy_version'))
+          this.db.exec('ALTER TABLE orders ADD COLUMN strategy_version TEXT REFERENCES strategy_versions(id)');
+        this.db.exec('CREATE INDEX IF NOT EXISTS orders_strategy_version ON orders(mode,strategy_version,round)');
+        this.db.prepare('INSERT INTO schema_migrations(version,applied_at) VALUES (12,?)').run(Date.now());
+      }
+      if(this.db.prepare("SELECT 1 FROM strategy_versions WHERE id IN ('PR-001','PR-002') LIMIT 1").get()){
+        for(const mode of ['paper','live']){
+          const account=this.account(mode);
+          if(account?.config.followPreviousAtOpen&&account.config.entryDelay===0&&account.config.entryWindow===15)
+            this.saveAccount({...account,config:{...account.config,entryWindow:DEFAULT_OPEN_ENTRY_SECONDS}});
+        }
+      }
+      this.db.prepare('INSERT INTO schema_migrations(version,applied_at) VALUES (13,?)').run(Date.now());
     });
   }
   migrateEntryReason(path) {
@@ -407,11 +417,11 @@ export class Store {
       ${mode ? 'AND mode=?' : ''} ORDER BY round`).all(...(mode ? [mode] : [])).map(r => this.readOrder(r));
   }
   orders(mode, limit = 200) { return this.db.prepare('SELECT * FROM orders WHERE mode=? ORDER BY round DESC LIMIT ?').all(mode, limit).map(r => this.readOrder(r)); }
-  recentFilledOrders(mode,session,limit,{ignoreVoid=false,beforeRound=Number.MAX_SAFE_INTEGER,strategyVersion=null}={}){
+  recentFilledOrders(mode,session,limit,{ignoreVoid=false,beforeRound=Number.MAX_SAFE_INTEGER,strategyVersions=[]}={}){
     return this.db.prepare(`SELECT * FROM orders WHERE mode=? AND session=? AND round<? AND shares>0
       AND status IN ('open','won','lost','void') ${ignoreVoid?"AND status<>'void'":''}
-      ${strategyVersion==null?'':'AND strategy_version=?'} ORDER BY round DESC LIMIT ?`)
-      .all(mode,session,beforeRound,...(strategyVersion==null?[]:[strategyVersion]),limit).map(row=>this.readOrder(row));
+      ${strategyVersions.length?`AND strategy_version IN (${strategyVersions.map(()=>'?').join(',')})`:''} ORDER BY round DESC LIMIT ?`)
+      .all(mode,session,beforeRound,...strategyVersions,limit).map(row=>this.readOrder(row));
   }
   orderCount(mode) { return this.db.prepare('SELECT COUNT(*) AS total FROM orders WHERE mode=?').get(mode).total; }
   historyVersion(mode) {

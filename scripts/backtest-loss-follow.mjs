@@ -167,7 +167,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const data=load(),results=[];
   const legacy=process.argv.includes('--legacy-lf001')|| (process.argv.includes('--legacy-lf004')?'LF-004':false);
   const replay=options=>replayLossFollow(data,{...options,legacy});
-  for(const scope of ['all','PR-001','PR-002'])for(const timing of ['recorded','final']){
+  for(const scope of ['all','PR-001','PR-002','PR-003','PR-004'])for(const timing of ['recorded','final']){
     results.push(replay({scope,timing}));
     if(timing==='recorded'){
       results.push(replay({scope,timing,config:{...data.followerConfig,maxAmount:data.sourceConfig.maxAmount,maxDoublings:data.sourceConfig.maxDoublings,stopLoss:data.sourceConfig.stopLoss}}));

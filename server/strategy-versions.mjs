@@ -11,10 +11,12 @@ export const PREVIOUS_DIRECTION_VERSIONS=Object.freeze({
     rules:'反买紧邻上一场，官方结果优先，未结算可用同源预测。刚形成连续两场同向时跳过下一场。走势继续同向时，紧邻上一场有本会话实际成交且反买失利，跳过本场；再下一场恢复入场检查，后续依同样条件判断。开盘 15 秒内按配置价格和盘口检查，每场最多一次。预计失利按马丁加倍、获胜回首笔、超过金额或次数上限回首笔。'
   }),
 });
-export const ACTIVE_PREVIOUS_DIRECTION_VERSION=PREVIOUS_DIRECTION_VERSIONS['PR-001'];
-export const ACTIVE_PAPER_PREVIOUS_DIRECTION_VERSION=PREVIOUS_DIRECTION_VERSIONS['PR-002'];
+const configurableEntryVersion=(id,legacy)=>Object.freeze({...legacy,id,legacyId:legacy.id,
+  rules:legacy.rules.replace('开盘 15 秒内','在本盘配置的开盘入场窗口内（默认 20 秒）')});
+export const ACTIVE_PREVIOUS_DIRECTION_VERSION=configurableEntryVersion('PR-003',PREVIOUS_DIRECTION_VERSIONS['PR-001']);
+export const ACTIVE_PAPER_PREVIOUS_DIRECTION_VERSION=configurableEntryVersion('PR-004',PREVIOUS_DIRECTION_VERSIONS['PR-002']);
 
-export const STREAK_REVERSE_VERSION=Object.freeze({
+const STREAK_REVERSE_V1=Object.freeze({
   id:'SR-001',
   name:'连续三场同向反买 · 固定 10',
   rules:'紧邻的三个已结束五分钟市场结果同向时，按相反方向入场。官方结果优先，未结算使用下单前已保存的同源预计结果，作废、缺失或不同向时不买。沿用 PR-002 跳场节奏，按本盘成交判断同向失利后再次跳场。仅开盘 15 秒内每场买一次，固定 10 pUSD 含手续费预算，卖一 0.40–0.65，逐档成交价最高 0.65，按盘口深度和账户风控检查。'
@@ -26,11 +28,13 @@ export const TWO_ROUND_STREAK_REVERSE_VERSION=Object.freeze({
   rules:'紧邻的两个已结束五分钟市场结果同向时，按相反方向入场。官方结果优先，未结算使用下单前已保存的同源预计结果，作废、缺失或不同向时不买。同向延续且本盘上一场成交失利时跳过一场。仅开盘 15 秒内每场买一次，固定 10 pUSD 含手续费预算，卖一 0.40–0.65，逐档成交价最高 0.65，按盘口深度和账户风控检查。'
 });
 
-export const REVERSAL_WAIT_STREAK_VERSION=Object.freeze({
+const REVERSAL_WAIT_STREAK_V3=Object.freeze({
   id:'SR-003',
   name:'连续三场同向反买 · 成交后等反向',
   rules:'紧邻三个已结束五分钟市场同向时反买。实际成交后等待成交场次或后续场次首次出现与信号相反的市场结果，该反向场次可计为新一段的第一场。随后必须重新形成连续三场同向才可再买。官方结果优先，未结算使用已保存的同源预测。缺失、作废和未成交不解除等待。开盘 15 秒内每场最多一笔，固定 10 pUSD 含手续费预算，卖一 0.40–0.65，逐档最高 0.65，按盘口及账户风控检查。'
 });
+export const STREAK_REVERSE_VERSION=configurableEntryVersion('SR-004',STREAK_REVERSE_V1);
+export const REVERSAL_WAIT_STREAK_VERSION=configurableEntryVersion('SR-005',REVERSAL_WAIT_STREAK_V3);
 
 export const LOSS_FOLLOW_VERSION=Object.freeze({
   id:'LF-001',

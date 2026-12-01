@@ -46,12 +46,19 @@ test('the longest run shows both directions on a tie and none before results are
 
 function fixture(t,{verifyPreviousDay=false}={}){
   const shared=new RangeStore(':memory:'),archive=new Store(':memory:');
-  let now=(start+900)*1000,allowed=true,events=[],outcomes=[],prices=[];
+  let now=(start+900)*1000,allowed=true,events=[],outcomes=[],prices=[],details=new Map();
   const calls=[];
   const venue={
     fetch:async (url,options)=>{
       assert(options.signal instanceof AbortSignal);
-      const slugs=new URL(url).searchParams.getAll('slug');calls.push(['events',slugs]);
+      const parsed=new URL(url);
+      if(parsed.pathname.startsWith('/events/slug/')){
+        const key=parsed.pathname.split('/').at(-1);
+        calls.push(['detail',key]);
+        const [status,body]=details.get(key)??[500,{}];
+        return {ok:status===200,status,json:async()=>body};
+      }
+      const slugs=parsed.searchParams.getAll('slug');calls.push(['events',slugs]);
       assert(slugs.length<=20);
       return {ok:true,json:async()=>events.filter(e=>slugs.includes(e.slug))};
     },
@@ -72,8 +79,37 @@ function fixture(t,{verifyPreviousDay=false}={}){
   const history=new MarketHistory(shared,venue,settings);
   t.after(()=>{history.close();archive.close();shared.close();});
   return {shared,archive,history,settings,venue,calls,setAllowed:value=>{allowed=value;},
-    setEvents:value=>{events=value;},setOutcomes:value=>{outcomes=value;},setPrices:value=>{prices=value;},advance:ms=>{now+=ms;}};
+    setEvents:value=>{events=value;},setOutcomes:value=>{outcomes=value;},setPrices:value=>{prices=value;},
+    setDetails:value=>{details=value;},advance:ms=>{now+=ms;}};
 }
+
+test('old list omissions use exact market details and only mark a corroborated not-found result final',async t=>{
+  const {history,shared,archive,calls,setDetails,setOutcomes,advance}=fixture(t);
+  const seed=shared.db.prepare(`INSERT INTO market_history_cache (round,status,result,open,close,checked_at,verified_at)
+    VALUES (?,'resolved','UP',100,101,1,1)`);
+  shared.transaction(()=>{for(let slot=6;slot<288;slot++)seed.run(start+slot*300);});
+  const missing=[404,{type:'not found error',error:'slug not found'}];
+  archive.saveRoundOpening({round:start+900,conditionId:'real',open:100,oracleWindow:60,observedAt:(start+900)*1000});
+  shared.db.prepare("INSERT INTO market_history_cache (round,status,result,checked_at) VALUES (?,'resolved','DOWN',1)").run(start+1500);
+  setDetails(new Map([
+    [slug(start),missing],[slug(start+300),[200,event(start+300)]],[slug(start+600),[503,{}]],
+    [slug(start+900),missing],[slug(start+1200),[404,{}]],[slug(start+1500),missing],
+  ]));
+  setOutcomes([resolved(start+300)]);
+  advance(2*86400000);
+  history.read(date);await history.poll();
+  const items=history.read(date).items.slice(0,6);
+  assert.deepEqual(items.map(item=>[item.status,item.verifiedAt!=null]),[
+    ['no_market',true],['resolved',true],['missing',false],['pending',false],['missing',false],['unverified',false],
+  ]);
+  assert.equal(items[0].closeSource,null);
+  assert.deepEqual([items[0].open,items[0].close,items[0].result],[null,null,null]);
+  advance(60000);
+  history.read(date);await history.poll();
+  const after=history.read(date).items[5];
+  assert.equal(after.result,'DOWN');assert.equal(after.verifiedAt,null);
+  assert.deepEqual(calls.filter(([type])=>type==='events').at(-1)[1],[slug(start+600),slug(start+900),slug(start+1200),slug(start+1500)]);
+});
 
 test('background polling verifies the previous Beijing day without a page read, retries and rolls over at midnight',async t=>{
   const {history,shared,calls,setAllowed,setEvents,setOutcomes,advance}=fixture(t,{verifyPreviousDay:true});

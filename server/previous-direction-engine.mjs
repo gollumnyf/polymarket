@@ -1,18 +1,18 @@
 import {Engine} from './engine.mjs';
 import {safeError} from './polymarket.mjs';
-import {ROUND_SECONDS,roundStart,simulateFill,validateConfig} from './strategy.mjs';
+import {DEFAULT_OPEN_ENTRY_SECONDS,ROUND_SECONDS,roundStart,simulateFill,validateConfig} from './strategy.mjs';
 import {RoundHistory,HISTORY_COUNT} from './history.mjs';
 import {HISTORY_DISPLAY_COUNT} from '../src/history-summary.mjs';
 import {ACTIVE_PREVIOUS_DIRECTION_VERSION,ACTIVE_PAPER_PREVIOUS_DIRECTION_VERSION} from './strategy-versions.mjs';
 
-export const PREVIOUS_ENTRY_SECONDS=15;
 export const PREVIOUS_PRICE_CAP=0.7;
+const MAX_ENTRY_SECONDS=285;
 const MARKET_PREFETCH_MS=12000;
 const sameMarket=(a,b)=>a?.round===b?.round&&a?.conditionId===b?.conditionId&&
   a?.outcomes?.length===b?.outcomes?.length&&a?.outcomes?.every(o=>b.outcomes.some(other=>other.direction===o.direction&&other.assetId===o.assetId));
 const validDirection=direction=>direction==='UP'||direction==='DOWN';
 const inverse=direction=>direction==='UP'?'DOWN':'UP';
-const fixedConfig=config=>({...config,entryDelay:0,entryWindow:PREVIOUS_ENTRY_SECONDS,
+const fixedConfig=config=>({...config,entryDelay:0,
   sameDirectionOnly:false,followPreviousAtOpen:true,reverseSignal:false});
 
 export class PreviousDirectionEngine extends Engine{
@@ -22,6 +22,7 @@ export class PreviousDirectionEngine extends Engine{
     const version=mode==='paper'&&repeatAfterLoss?ACTIVE_PAPER_PREVIOUS_DIRECTION_VERSION:ACTIVE_PREVIOUS_DIRECTION_VERSION;
     this.strategyVersion=store.registerStrategyVersion(version);
     const account=store.account(mode),config=fixedConfig({...account.config,
+      entryWindow:account.config.followPreviousAtOpen?account.config.entryWindow:DEFAULT_OPEN_ENTRY_SECONDS,
       maxPrice:!account.config.followPreviousAtOpen?PREVIOUS_PRICE_CAP:account.config.maxPrice});
     if(Object.keys(config).some(key=>config[key]!==account.config[key]))store.saveAccount({...account,config});
   }
@@ -29,8 +30,10 @@ export class PreviousDirectionEngine extends Engine{
     if(mode!==this.mode)throw Error('不支持此交易模式');
     const current=this.store.account(mode).config;
     const config=validateConfig(fixedConfig({...input,
+      entryWindow:Object.hasOwn(input,'entryWindow')?input.entryWindow:current.entryWindow,
       minPrice:Object.hasOwn(input,'minPrice')?input.minPrice:current.minPrice,
       maxPrice:Object.hasOwn(input,'maxPrice')?input.maxPrice:current.maxPrice}));
+    if(config.entryWindow>MAX_ENTRY_SECONDS)throw Error(`开盘后入场截止最多 ${MAX_ENTRY_SECONDS} 秒`);
     if(config.minPrice>config.maxPrice)throw Error('最低买入价不能高于最高买入价');
     return super.configure(mode,config);
   }
@@ -47,9 +50,10 @@ export class PreviousDirectionEngine extends Engine{
   }
   stakeCycleLimitLabel(){return '单笔金额或加倍次数上限';}
   hasExecutionPriority(now=this.now()){
-    if(!this.store.account(this.mode).running)return false;
+    const account=this.store.account(this.mode);
+    if(!account.running)return false;
     const elapsed=now-roundStart(now)*1000;
-    return elapsed<=PREVIOUS_ENTRY_SECONDS*1000||elapsed>=ROUND_SECONDS*1000-MARKET_PREFETCH_MS;
+    return elapsed<=account.config.entryWindow*1000||elapsed>=ROUND_SECONDS*1000-MARKET_PREFETCH_MS;
   }
   prefetchNextMarket(){
     if(this.closing||this.marketPrefetchTask||!this.store.account(this.mode).running)return;
@@ -63,7 +67,7 @@ export class PreviousDirectionEngine extends Engine{
       .finally(()=>{this.marketPrefetchTask=null;});
   }
   marketPollInterval(start){
-    return !this.market?.active&&this.now()/1000-start<=PREVIOUS_ENTRY_SECONDS
+    return !this.market?.active&&this.now()/1000-start<=this.store.account(this.mode).config.entryWindow
       ?1000:super.marketPollInterval(start);
   }
   async refreshMarketBooks(start,tasks){

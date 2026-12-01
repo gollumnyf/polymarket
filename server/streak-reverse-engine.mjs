@@ -21,8 +21,8 @@ export class StreakReverseEngine extends PreviousDirectionEngine{
     this.streakStrategy=waitForReversal?reversalStrategy:strategies[streakRounds];
     const {version}=this.streakStrategy;
     store.transaction(()=>{
-      const initialized=store.db.prepare('SELECT 1 FROM strategy_versions WHERE id IN (?,?)')
-        .get(version.id,waitForReversal?TWO_ROUND_STREAK_REVERSE_VERSION.id:version.id);
+      const initialized=store.db.prepare('SELECT 1 FROM strategy_versions WHERE id IN (?,?,?)')
+        .get(version.id,version.legacyId??version.id,waitForReversal?TWO_ROUND_STREAK_REVERSE_VERSION.id:version.id);
       if(!initialized){
         const account=store.account(mode);
         const config={...account.config,...fixedConfig,stopLoss:initialConfig?.stopLoss??1000,
@@ -84,13 +84,14 @@ export class StreakReverseEngine extends PreviousDirectionEngine{
   }
 
   signal(start=roundStart(this.now())){
-    const {label,offsets}=this.streakStrategy;
+    const {label,offsets,version}=this.streakStrategy;
     const signal=super.signal(start,{repeatAfterLoss:!this.waitForReversal,
       pauseOnFirstPair:!this.waitForReversal&&this.streakRounds===3,lossCooldownRounds:this.streakRounds});
     let filledResult;
     if(this.waitForReversal){
       const {session}=this.store.account(this.mode);
-      const [fill]=this.store.recentFilledOrders(this.mode,session,1,{beforeRound:start,strategyVersion:this.strategyVersion});
+      const [fill]=this.store.recentFilledOrders(this.mode,session,1,{
+        beforeRound:start,strategyVersions:[version.id,version.legacyId]});
       if(fill){
         filledResult=this.filledMarketResult(fill);
         const reversal=this.firstReversal(fill,start,filledResult);

@@ -9,7 +9,6 @@ test('shared chart levels keep one matching previous range until current levels 
   let lower=71000,upper=72000;
   const source={spot:{round:start,windowSeconds:60},store:{
     chartSettings:()=>({levelLookbackMinutes:60,middlePercent:60}),
-    rangeConfig:()=>({levelLagMinutes:15,edgePercent:20}),
     rangeBars:()=>{calculations++;return [];},
     marketPrices:(_window,from,to)=>Array.from({length:(to-from)/300},(_,i)=>({round:from+i*300,open:lower,close:upper})),
   }};
@@ -36,32 +35,39 @@ test('shared chart levels keep one matching previous range until current levels 
   assert.equal(range.current().zone,null);
 });
 
-test('shared level setting uses 60 minutes by default and recalculates a 15-minute window without changing legacy config',t=>{
+test('shared levels include the most recent closed round for both lookback windows and exclude the open round',t=>{
   const store=new RangeStore(':memory:');t.after(()=>store.close());
-  const now=start*1000,lag=store.rangeConfig().levelLagMinutes;
-  const end=start-lag*60;
-  for(let i=1;i<=12;i++)store.marketRound(end-i*300,70000-i*10,71000+i*10,60,now);
+  let now=start*1000;
+  for(let i=2;i<=12;i++)store.marketRound(start-i*300,70000-i*10,71000+i*10,60,now);
+  store.marketRound(start-13*300,60000,80000,60,now);
+  store.marketRound(start,61000,81000,60,now);
   const range=new ChartRange({store,spot:{round:start,windowSeconds:60}},{round:start,spec:{seconds:60}},{now:()=>now});
   assert.deepEqual({...range.settings()},{levelLookbackMinutes:60,middlePercent:60});
   range.poll(true);
-  assert.equal(range.current().zone.upper,71120);
+  assert.equal(range.current().zone,null);
+  store.marketRound(start-300,70000,71500,60,now);
+  now+=5000;
+  range.poll(true);
+  assert.equal(range.current().zone.upper,71500);
+  assert.equal(range.current().zone.lower,69880);
   for(const value of [14,16,'15',1445])assert.throws(()=>range.configure({levelLookbackMinutes:value}));
   range.configure({levelLookbackMinutes:15});
   assert.equal(range.current().zone,null);
   range.poll(false);
   assert.equal(range.current().zone,null);
   range.poll(true);
-  assert.equal(range.current().zone.upper,71030);
+  assert.equal(range.current().zone.upper,71500);
   assert.equal(range.current().zone.lower,69970);
   const events=[];range.on('range',value=>events.push(value));
   range.configure({middlePercent:80});
   range.poll(false);
   assert.equal(events.at(-1).zone.edgePercent,10);
-  assert.equal(range.current().zone.upper,71030);
+  assert.equal(range.current().zone.upper,71500);
   assert.equal(range.settings().levelLookbackMinutes,15);
   for(const value of [0,-1,101,'60',null])assert.throws(()=>range.configure({middlePercent:value}));
   assert.equal(range.settings().middlePercent,80);
   assert.equal(store.rangeConfig().edgePercent,20);
   assert.equal(store.rangeConfig().levelLookbackHours,4);
+  assert.equal(store.rangeConfig().levelLagMinutes,15);
   assert.equal(new ChartRange({store},{},{now:()=>now}).settings().levelLookbackMinutes,15);
 });

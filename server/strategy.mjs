@@ -1,4 +1,5 @@
 export const ROUND_SECONDS = 300;
+export const DEFAULT_OPEN_ENTRY_SECONDS = 20;
 export const DEFAULT_CONFIG = Object.freeze({
   baseAmount: 10, initialBalance: 1000, maxAmount: 320, maxDoublings: 6,
   stopLoss: 500, entryDelay: 5, entryWindow: 45, slippage: 2, maxPrice: 0.85, minPrice: 0.4, sameDirectionOnly: false, followPreviousAtOpen: false, reverseSignal:false,

@@ -41,7 +41,7 @@ test('three immediately preceding shared market results must match, with officia
   assert.equal(apiPath('paper/start','/streak-reverse'),'/streak-reverse/api/paper/start');
 });
 
-test('SR-001 uses separate settings and bankroll, even when the engine is restarted',async t=>{
+test('SR-004 uses separate settings and bankroll, even when the engine is restarted',async t=>{
   const {engine,source,sourceStore,store,venue,clock}=fixture(t);
   assert.equal(store.account('paper').balance,10000);
   assert.equal(store.account('paper').running,false);
@@ -51,7 +51,7 @@ test('SR-001 uses separate settings and bankroll, even when the engine is restar
   assert.equal(a.config.baseAmount,10);assert.equal(a.config.maxDoublings,0);
   assert.equal(a.config.minPrice,.40);assert.equal(a.config.maxPrice,.65);
   assert.equal(a.config.stopLoss,120);assert.equal(a.fixedStake,true);
-  assert.equal(reopened.strategyVersion,'SR-001');
+  assert.equal(reopened.strategyVersion,'SR-004');
   assert.equal(sourceStore.account('paper').config.maxPrice,.7);
   assert.equal(sourceStore.account('paper').balance,1000);
   await assert.rejects(reopened.start('live'),/不支持此交易模式/);
@@ -67,13 +67,13 @@ test('the fixed budget respects the price floor, hard cap, entry window, and its
   assert.equal(store.entryBlock('paper',round).code,'MAX_PRICE_BELOW_BEST_ASK');
   market(round,.65);await engine.attempt('paper');await engine.attempt('paper');
   const first=store.orderForRound('paper',round);
-  assert.equal(first.direction,'UP');assert.equal(first.strategyVersion,'SR-001');
+  assert.equal(first.direction,'UP');assert.equal(first.strategyVersion,'SR-004');
   assert.equal(first.budget,10);assert.equal(first.priceLimit,.65);
   assert.match(first.entryReason,/紧邻前三场同向/);
   assert.equal(store.orderCount('paper'),1);assert.equal(sourceStore.orderCount('paper'),0);
   market(round+300);result(round,'DOWN');await engine.attempt('paper');
   assert.equal(store.entryBlock('paper',round+300).code,'PREVIOUS_REVERSE_COOLDOWN');
-  result(round+300,'DOWN');market(round+600,.65,16);await engine.attempt('paper');
+  result(round+300,'DOWN');market(round+600,.65,21);await engine.attempt('paper');
   assert.equal(store.entryBlock('paper',round+600).code,'ENTRY_WINDOW_CLOSED');
   result(round+600,'DOWN');market(round+900);await engine.attempt('paper');
   assert.equal(store.orderForRound('paper',round+900).budget,10);
@@ -81,7 +81,7 @@ test('the fixed budget respects the price floor, hard cap, entry window, and its
   assert.equal(store.prediction(first.id),null);
 });
 
-test('live SR-001 shares the paper strategy checks and uses only its own confirmed fills for cooldown',async t=>{
+test('live SR-004 shares the paper strategy checks and uses only its own confirmed fills for cooldown',async t=>{
   const {engine:paper,source,result,market,clock}=fixture(t);
   const ledger=new Store(':memory:');t.after(()=>ledger.close());
   paper.configure('paper',{...paper.store.account('paper').config,stopLoss:120,maxAmount:40});
@@ -122,7 +122,7 @@ test('live SR-001 shares the paper strategy checks and uses only its own confirm
   const {order,quote}=submissions[0],planned=paper.store.orderForRound('paper',round);
   assert.equal(submissions.length,1);
   assert.equal(order.direction,planned.direction);assert.equal(order.budget,10);
-  assert.equal(order.strategyVersion,'SR-001');assert.equal(quote.priceLimit,planned.priceLimit);
+  assert.equal(order.strategyVersion,'SR-004');assert.equal(quote.priceLimit,planned.priceLimit);
   assert.equal(ledger.orderForRound('live',round).status,'confirming');
   result(round,'DOWN');
   assert.equal(live.signal(round+300).direction,'UP');
@@ -134,7 +134,7 @@ test('live SR-001 shares the paper strategy checks and uses only its own confirm
   await attempt();
   assert.equal(ledger.entryBlock('live',round+300).code,'PREVIOUS_REVERSE_COOLDOWN');
   assert.equal(paper.store.entryBlock('paper',round+300).code,'PREVIOUS_REVERSE_COOLDOWN');
-  result(round+300,'DOWN');setMarkets(round+600,.65,16);await attempt();
+  result(round+300,'DOWN');setMarkets(round+600,.65,21);await attempt();
   assert.equal(ledger.entryBlock('live',round+600).code,'ENTRY_WINDOW_CLOSED');
   result(round+600,'DOWN');setMarkets(round+900);await attempt();
   assert.equal(submissions.length,2);assert.equal(submissions[1].order.budget,10);
@@ -190,7 +190,7 @@ test('SR-002 trades an exact pair, skips one round after its own losing fill and
   await assert.rejects(engine.start('live'),/不支持此交易模式/);
 });
 
-test('SR-003 trades once in a continuing streak, rechecks reversal forecasts and counts the first reverse round',async t=>{
+test('SR-005 trades once in a continuing streak, rechecks reversal forecasts and counts the first reverse round',async t=>{
   const {engine,store,source,sourceStore,result,market,venue,clock}=fixture(t,3,true);
   result(round-900,'DOWN');result(round-600,'UP');result(round-300,'UP');
   assert.equal(engine.signal().direction,null);
@@ -199,7 +199,7 @@ test('SR-003 trades once in a continuing streak, rechecks reversal forecasts and
   market(round,.66);await engine.attempt('paper');
   assert.equal(store.orderCount('paper'),0);
   market(round,.65);await engine.attempt('paper');
-  assert.equal(store.orderForRound('paper',round).strategyVersion,'SR-003');
+  assert.equal(store.orderForRound('paper',round).strategyVersion,'SR-005');
   assert.equal(store.orderForRound('paper',round).direction,'DOWN');
   for(const offset of [0,300,600]){
     result(round+offset,'UP');market(round+offset+300);await engine.attempt('paper');
@@ -225,7 +225,7 @@ test('SR-003 trades once in a continuing streak, rechecks reversal forecasts and
   assert.equal(store.orderCount('paper'),2);
 });
 
-test('an SR-003 winning fill can itself be the reversal and its final direction wins over stale forecasts',async t=>{
+test('an SR-005 winning fill can itself be the reversal and its final direction wins over stale forecasts',async t=>{
   const {engine,store,sourceStore,result,market}=fixture(t,3,true);
   for(const offset of [300,600,900])result(round-offset,'UP');
   await engine.start('paper');market(round);await engine.attempt('paper');
@@ -249,7 +249,20 @@ test('upgrading SR-002 keeps the bankroll, risk configuration, session and old o
   const updated=new StreakReverseEngine(store,venue,{source,now:clock,waitForReversal:true});
   assert.deepEqual(store.account('paper'),before);
   assert.equal(store.orderForRound('paper',round).strategyVersion,'SR-002');
-  assert.equal(updated.snapshot().strategyVersion,'SR-003');
+  assert.equal(updated.snapshot().strategyVersion,'SR-005');
   assert.equal(updated.snapshot().accounts.paper.waitForReversal,true);
   assert.equal(updated.signal(round+300).direction,'DOWN');
+});
+
+test('upgrading the entry window keeps the wait started by an SR-003 fill',async t=>{
+  const {engine,store,source,result,market,venue,clock}=fixture(t,3,true);
+  engine.strategyVersion=store.registerStrategyVersion({id:'SR-003',name:'Legacy',rules:'Legacy'});
+  for(const offset of [300,600,900])result(round-offset,'UP');
+  await engine.start('paper');market(round);await engine.attempt('paper');
+  assert.equal(store.orderForRound('paper',round).strategyVersion,'SR-003');
+  result(round,'UP');
+  const upgraded=new StreakReverseEngine(store,venue,{source,now:clock,waitForReversal:true});
+  assert.equal(upgraded.signal(round+300).code,'STREAK_REVERSE_WAIT_REVERSAL');
+  result(round+300,'DOWN');
+  assert.equal(upgraded.signal(round+600).code,'STREAK_REVERSE_RECOUNT');
 });

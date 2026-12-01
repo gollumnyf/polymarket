@@ -28,7 +28,8 @@ export class ChartRange extends EventEmitter {
     const spot=this.source.spot,bucket=Math.floor(now/5000);
     if(canAnalyze&&window!=null&&spot?.round===round&&spot.windowSeconds===window&&this.sample!==bucket){
       this.sample=bucket;
-      const store=this.source.store,settings=this.settings(),config={...store.rangeConfig(),levelLookbackHours:settings.levelLookbackMinutes/60};
+      const store=this.source.store,settings=this.settings();
+      const config={levelLookbackHours:settings.levelLookbackMinutes/60,levelLagMinutes:0};
       const {start,end}=levelWindow(now,config.levelLookbackHours,config.levelLagMinutes);
       const candidate=analyzeLevels(store.rangeBars(window,start,end),config,now,store.marketPrices(window,start/1000,end/1000));
       if(candidate.ready&&Number.isFinite(candidate.lower)&&Number.isFinite(candidate.upper)&&candidate.upper>candidate.lower){

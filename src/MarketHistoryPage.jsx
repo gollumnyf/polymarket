@@ -13,6 +13,7 @@ const showPrice=value=>value==null?'暂无':amount.format(value);
 const tileTone=item=>item.result?.toLowerCase()??'neutral';
 const settled=item=>item.verifiedAt!=null;
 function label(item){
+  if(item.status==='no_market')return '官方未找到场次';
   if(item.status==='void'||item.status==='unverified-void')return settled(item)?'已核验作废':'作废待核验';
   if(item.result)return `${item.result} · ${settled(item)?'已核验':'待核验'}`;
   return item.status==='missing'?'暂无数据':'待核验';
@@ -28,7 +29,7 @@ function RoundTooltip({item,anchor,id,streak}){
   return createPortal(<div ref={ref} id={id} role="tooltip" className="round-history-tooltip market-round-tooltip" style={layout?{left:layout.left,top:layout.top,width:layout.width,maxHeight:layout.maxHeight}:{width:250,visibility:'hidden'}}>
     <div className="market-tooltip-heading"><strong>{time(item.round)}–{time(item.end)}</strong><span>{label(item)}</span></div>
     {streak&&<p className="market-tooltip-streak">连续 {streak} 场 {item.result}</p>}
-    <dl><div><dt>开盘价</dt><dd>{showPrice(item.open)}</dd></div><div><dt>{approximate?'预计收盘价':'收盘价'}</dt><dd>{showPrice(item.close)}</dd></div></dl>
+    {item.status!=='no_market'&&<dl><div><dt>开盘价</dt><dd>{showPrice(item.open)}</dd></div><div><dt>{approximate?'预计收盘价':'收盘价'}</dt><dd>{showPrice(item.close)}</dd></div></dl>}
   </div>,document.body);
 }
 
@@ -84,7 +85,8 @@ export default function MarketHistoryPage(){
   const up=data?.items.filter(item=>settled(item)&&item.result==='UP').length??0;
   const down=data?.items.filter(item=>settled(item)&&item.result==='DOWN').length??0;
   const unverified=data?.items.filter(item=>!settled(item)).length??0;
-  const voided=(data?.items.length??0)-up-down-unverified;
+  const voided=data?.items.filter(item=>item.status==='void'&&settled(item)).length??0;
+  const noMarket=data?.items.filter(item=>item.status==='no_market').length??0;
 
   return <div className="app"><Sidebar active="market-history"/><div className="main-shell">
     <header className="topbar"><div className="breadcrumb">交易工作台 <ChevronRight size={13}/><strong>历史场次</strong></div><span className="report-timezone">北京时间 · UTC+8</span></header>
@@ -107,6 +109,7 @@ export default function MarketHistoryPage(){
           {data&&<div className="market-history-counts" aria-label="场次统计">
             <span className="green">UP {up}</span><span className="red">DOWN {down}</span>
             {unverified>0&&<span>待核验 {unverified}</span>}{voided>0&&<span>作废 {voided}</span>}
+            {noMarket>0&&<span>无场次 {noMarket}</span>}
             {data.refreshing&&<span role="status">核验中</span>}
             <span className="market-longest-streak">最长同向 {longest.length>0?<strong>{longest.length} 场 · {longest.directions.join(' / ')}</strong>:'—'}</span>
             <span className="market-streak-key">连续同向 ≥ {MARKET_STREAK_MIN} 场</span>
@@ -128,7 +131,7 @@ export default function MarketHistoryPage(){
                   const streak=streaks.get(item.round);
                   return <button key={item.round} type="button"
                     className={`market-round ${tileTone(item)}${settled(item)?' verified':''}${streak?' market-streak':''}`}
-                    aria-label={`${time(item.round)}，${label(item)}${streak?`，连续 ${streak} 场 ${item.result}`:''}，开盘价 ${showPrice(item.open)}，收盘价 ${showPrice(item.close)}`}
+                    aria-label={`${time(item.round)}，${label(item)}${streak?`，连续 ${streak} 场 ${item.result}`:''}${item.status==='no_market'?'':`，开盘价 ${showPrice(item.open)}，收盘价 ${showPrice(item.close)}`}`}
                     aria-describedby={active?.round===item.round?tooltipId:undefined}
                     onMouseEnter={e=>show(e,item)} onMouseLeave={()=>setHovered(null)} onFocus={e=>show(e,item)} onBlur={()=>setHovered(null)} onClick={e=>show(e,item)}>
                     <Icon size={15} aria-hidden="true"/><span>{time(item.round)}</span>

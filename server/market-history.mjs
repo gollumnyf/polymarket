@@ -4,6 +4,7 @@ import {safeError} from './polymarket.mjs';
 import {ROUND_SECONDS,roundStart} from './strategy.mjs';
 
 const RETRY_MS=60000,BATCH_SIZE=20,LEASE_MS=120000;
+const NO_MARKET='no_market';
 const price=value=>Number.isFinite(value)&&value>0?value:null;
 const direction=value=>value==='UP'||value==='DOWN'?value:null;
 const fromPrices=(open,close)=>open!=null&&close!=null?(close>=open?'UP':'DOWN'):null;
@@ -49,6 +50,39 @@ export class MarketHistory {
     this.nextPreviousDayScan=complete?midnight+DAY_MS:Math.min(now+RETRY_MS,midnight+DAY_MS);
   }
 
+  hasRecordedMarket(round){
+    const saved=this.store.db.prepare(`SELECT 1 FROM market_history_cache WHERE round=?
+      AND (status IN ('pending','resolved','void') OR open IS NOT NULL OR close IS NOT NULL)`).get(round);
+    const vote=this.store.vote(round);
+    return Boolean(saved||vote?.source==='official'||vote?.source==='official_void'||this.stores.some(store=>final(store.historicalRound(round))||
+      store.roundOpening(round)?.conditionId||store.roundPrediction(round)?.conditionId));
+  }
+
+  async checkMissingEvents(rounds,events,signal){
+    const confirmed=new Set();
+    let error=null;
+    for(const round of rounds){
+      const key=slug(round);
+      if(events.has(key)||this.now()<(round+ROUND_SECONDS)*1000+DAY_MS)continue;
+      if(this.closed||!this.canRefresh())break;
+      try{
+        const response=await this.venue.fetch(`https://gamma-api.polymarket.com/events/slug/${key}`,
+          {signal:AbortSignal.any([signal,AbortSignal.timeout(5000)])});
+        if(response.status===404){
+          const body=await response.json();
+          if(body?.type!=='not found error'||body.error!=='slug not found')throw Error('官方场次详情的 404 响应无法确认');
+          confirmed.add(round);
+        }else{
+          if(!response.ok)throw Error(`官方场次详情 HTTP ${response.status}`);
+          const event=await response.json();
+          if(event?.slug!==key)throw Error('官方场次详情响应无效');
+          events.set(key,event);
+        }
+      }catch(cause){error??=cause;}
+    }
+    return {confirmed,error};
+  }
+
   read(date=dateKey(this.now())){
     const now=this.now(),start=dateStart(date)/1000;
     if(date>dateKey(now))throw Error('请选择今天或更早的日期');
@@ -68,7 +102,7 @@ export class MarketHistory {
       const cache=cached.get(round);
       if(cache?.verified_at!=null){
         items.push({round,end:round+ROUND_SECONDS,status:cache.status,result:cache.result,open:cache.open,close:cache.close,
-          closeSource:cache.close_source??eventSource,verifiedAt:cache.verified_at});
+          closeSource:cache.status===NO_MARKET?null:cache.close_source??eventSource,verifiedAt:cache.verified_at});
         continue;
       }
       this.queueUnverified(round,cache,now);
@@ -122,6 +156,7 @@ export class MarketHistory {
     if(!Array.isArray(result))throw Error('官方场次响应无效');
     const wanted=new Set(rounds.map(slug));
     const events=new Map(result.filter(event=>wanted.has(event.slug)).map(event=>[event.slug,event]));
+    const missing=await this.checkMissingEvents(rounds,events,signal);
     const markets=new Map([...events].map(([key,event])=>[key,event.markets?.find(market=>market.slug===key)]));
     const conditionIds=[...new Set([...markets.values()].map(market=>market?.conditionId).filter(Boolean))];
     if(this.closed)return;
@@ -167,17 +202,21 @@ export class MarketHistory {
     const checkedAt=this.now();
     this.store.transaction(()=>{
       for(const {item,source} of checked){
+        if(missing.confirmed.has(item.round)&&!this.hasRecordedMarket(item.round))item.status=NO_MARKET;
         const consistent=item.status==='void'||item.result===fromPrices(item.open,item.close);
-        const verifiedAt=final(item)&&item.open!=null&&item.close!=null&&consistent?checkedAt:null;
+        const verifiedAt=item.status===NO_MARKET||final(item)&&item.open!=null&&item.close!=null&&consistent?checkedAt:null;
         this.store.db.prepare(`INSERT INTO market_history_cache (round,status,result,open,close,checked_at,verified_at,close_source)
-          VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(round) DO UPDATE SET status=excluded.status,result=excluded.result,
+          VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(round) DO UPDATE SET
+          status=CASE WHEN excluded.status='unavailable' THEN market_history_cache.status ELSE excluded.status END,
+          result=CASE WHEN excluded.status='unavailable' THEN market_history_cache.result ELSE excluded.result END,
           open=COALESCE(excluded.open,market_history_cache.open),close=COALESCE(excluded.close,market_history_cache.close),
           close_source=COALESCE(excluded.close_source,market_history_cache.close_source),
           checked_at=excluded.checked_at,verified_at=excluded.verified_at WHERE market_history_cache.verified_at IS NULL`)
           .run(item.round,item.status,item.result,item.open,item.close,checkedAt,verifiedAt,source);
       }
     });
-    this.error=resolutionError||priceError?safeError(resolutionError??priceError):null;
+    const error=resolutionError??priceError??missing.error;
+    this.error=error?safeError(error):null;
     if(resolutionError)this.retryAfter=checkedAt+RETRY_MS;
   }
 

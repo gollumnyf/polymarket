@@ -59,6 +59,8 @@ v7 新增 `strategy_configs.reverse_signal INTEGER NOT NULL DEFAULT 0`（接口�
 
 v8 新增 `entry_diagnostics/entry_diagnostic_levels`，升级前备份到 `data/trading.sqlite.pre-v8-时间戳.sqlite`，既有交易、配置和财务状态不改写。有效入场窗口中的每次受阻检查保留一行依据，报价受阻时额外保留该次盘口；超过截止只新增一次记录，窗口内最近原因仍可查。重复日志按场次和原因代码节流，SQLite 检查依据不被节流丢弃。日志/交易清空不删除诊断证据。旧记录仅有模糊说明时标记 `LEGACY_DETAILS_UNAVAILABLE`，不伪造历史盘口。
 
+v13 将现有上场方向系列账本的固定 15 秒入场配置升级为 20 秒，新增一条 `strategy_configs` 记录并更新账户当前配置引用。以后每盘可单独调整 `entry_window`，允许 1–285 整秒。历史配置与订单引用保留，已有余额、会话和持仓随账本继续使用。迁移只执行一次，用户之后可手动保存 15 秒。
+
 `POST /api/paper/orders/clear` 仅删除已结束的模拟订单（won/lost/void/rejected），按外键顺序一并清理盘口档位、盘口、成交 ID、订单预测和状态事件。待处理订单、场次占用、配置、会话统计、余额、累计盈亏及资金轮次保留。`POST /api/paper/logs/clear` 删除 paper 日志，并记录此前共享 system 日志的显示截止 ID；共享原始日志保留给实盘，后续新 system 日志仍可在模拟盘显示。两个写接口沿用同源与控制令牌校验，不提供实盘清空接口。
 
 账户表保留已确认的连败、资金轮次及盈亏。下单时按这些确认值与按场次排序的待结订单预测计算临时资金序列；官方结算按场次顺序入账，已结订单移出预测链后不会再次推进资金序列。页面 `projectedLosses/projectedCycle/projectedCount/nextAmount` 表示这一临时序列，`pnl/balance/wins/settled/cyclePnl` 仍为实际数据。SQLite 重启后由持久化订单和预测重新计算，不会丢失或重复应用预测。未结订单成本保守计入止损敞口；预计兑付不作为可用余额。
@@ -115,19 +117,21 @@ ORDER BY time;
 
 独立历史场次页在 `data/range.sqlite` 使用 `market_history_cache`。`round` 为场次开盘秒级主键，`status`、`result`、`open` 和 `close` 保存接口核对值，`checked_at` 和 `verified_at` 为毫秒时间戳。`verified_at` 为空表示仍待核验。`close_source` 记录收盘价来自 Gamma 场次元数据或官方 crypto-price，旧缓存有收盘价且未保存来源时沿用 Gamma。核验缓存优先展示，未确认时可回退读现有市场历史、预测和起始价。缓存写入与策略使用的 `round_history`、`round_predictions` 隔离，接口不会读取订单表。已核验的缓存记录可跨重启复用。
 
+不存在的旧场次记为 `status='no_market'`，`verified_at` 保存确认缺场的时间，方向、起止价和价格来源均为空。此状态来自官方场次列表和单场详情的交叉检查，并且无本地市场证据，在页面单独统计。
+
 ### 下单原因（schema v10）
 
 orders.entry_reason 为独立 TEXT 字段。订单占用时保存当次策略说明、参考价、蓝色区域条件、开盘后秒数、马丁金额、盘口及成交限价。后续结算、隐藏、配置修改均不重写原因；CSV 使用 entryReason 导出。旧记录为空时，页面仅按该订单已有策略证据还原并标明历史依据，证据不足则明确提示未记录。连续反买只评估本场紧前 N 场；range_streak_events 是审计记录，不再用旧事件替代当前连续窗口。
 
 迁移 v12 新增 strategy_versions（版本编号、名称、规则、首次登记时间）和 orders.strategy_version 外键。新单下单占用时固化版本；旧单保留 NULL，只按已有 signal_rule、config_id 和下单依据分析。版本说明不可用同号覆盖。CSV 同时导出 strategyVersion 和 configId；可按 mode、strategy_version 分组比较已结算订单。
 
-上场方向模拟新订单登记 PR-002，实盘登记 PR-001。模拟盘的再次跳场读取紧邻上一场的本会话已成交订单，以及相邻市场结果与预测。拦截原因通过 `PREVIOUS_REVERSE_COOLDOWN` 写入现有诊断。逻辑从已存记录恢复，无需迁移。
+上场方向模拟新订单登记 PR-004，实盘登记 PR-003。模拟盘的再次跳场读取紧邻上一场的本会话已成交订单，以及相邻市场结果与预测。拦截原因通过 `PREVIOUS_REVERSE_COOLDOWN` 写入现有诊断。跳场状态从已存记录恢复。
 
-三场同向反买模拟使用 `data/streak-reverse.sqlite`，订单登记 SR-001。等反向版沿用原 `data/streak-reverse-two.sqlite`，新订单登记 SR-003，旧 SR-002 订单和余额、参数、会话均保留。SR-003 的等待状态从当前会话最近一笔 SR-003 成交和后续市场结果重算，隐藏记录和服务重启不影响判断。两盘在订单原因保存紧邻三场的方向和官方／预计依据。市场历史、场次预测和图表读取现有共享数据，账户资金、风控配置、交易和日志按盘保存。报表各自读取本盘订单，包含隐藏记录。
+三场同向反买模拟使用 `data/streak-reverse.sqlite`，订单登记 SR-004。等反向版沿用原 `data/streak-reverse-two.sqlite`，新订单登记 SR-005，旧订单和余额、参数、会话均保留。SR-005 的等待状态从当前会话最近一笔 SR-003 或 SR-005 成交和后续市场结果重算，隐藏记录和服务重启不影响判断。两盘在订单原因保存紧邻三场的方向和官方／预计依据。市场历史、场次预测和图表读取现有共享数据，账户资金、风控配置、交易和日志按盘保存。报表各自读取本盘订单，包含隐藏记录。
 
-共享图表回看窗口保存于 data/range.sqlite 的 chart_settings 单行表，level_lookback_minutes 默认 60、最短 15、按 5 分钟调整；middle_percent 保存中间蓝色区域占比，首次升级从旧图表边界比例换算，默认 60%，两项均不写入交易策略配置。
+共享图表回看窗口保存于 data/range.sqlite 的 chart_settings 单行表，level_lookback_minutes 默认 60、最短 15、按 5 分钟调整。图表窗口以本场开盘为上限，纳入刚结束的上一场。middle_percent 保存中间蓝色区域占比，首次升级从旧图表边界比例换算，默认 60%。两项均不写入交易策略配置。
 
-三场同向反买实盘使用独立的 `data/streak-reverse-live.sqlite`，登记 SR-001，复用标准订单、成交核对和 `live_redemptions` 表。首次初始化从三场同向反买模拟复制单笔上限和累计止损。报表、成交、日志和参数按实盘账本独立保存。同一钱包的实盘账本共享符合条件的兑换交易记录。
+三场同向反买实盘使用独立的 `data/streak-reverse-live.sqlite`，登记 SR-004，复用标准订单、成交核对和 `live_redemptions` 表。首次初始化从三场同向反买模拟复制单笔上限和累计止损。报表、成交、日志和参数按实盘账本独立保存。同一钱包的实盘账本共享符合条件的兑换交易记录。
 
 三连亏跟随模拟使用独立 `data/loss-follow.sqlite`，新订单登记 LF-005，旧订单沿用原版本。`loss_follow_triggers` 按本盘会话保存触发三场与检测时间，首单前若来源官方结果推翻触发信号，则撤回触发。LF-005 用本会话最近实际成交的场次作为下一轮统计的起点，包含后来作废的成交。记录成交后即时生效，重启后从 `orders` 恢复，无需数据迁移。
 

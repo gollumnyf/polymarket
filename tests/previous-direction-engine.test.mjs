@@ -9,9 +9,9 @@ test('live uses its own execution mode, requires authentication and never starts
   const store=new Store(':memory:');t.after(()=>store.close());
   const engine=new PreviousDirectionEngine(store,{readiness:()=>({enabled:true,configured:true,authenticated:false})},{mode:'live',now:()=>start*1000});
   assert.equal(store.account('live').running,false);
-  assert.equal(engine.strategyVersion,'PR-001');
+  assert.equal(engine.strategyVersion,'PR-003');
   assert.equal(store.account('live').config.maxPrice,.7);
-  assert.equal(store.account('live').config.entryWindow,15);
+  assert.equal(store.account('live').config.entryWindow,20);
   await assert.rejects(engine.start('paper'));
   await assert.rejects(engine.start('live'),/请先连接/);
   const other=new PreviousDirectionEngine(store,{readiness:()=>({enabled:false})},{mode:'live',now:()=>start*1000});
@@ -39,7 +39,7 @@ test('previous-direction paper fills at open without a current BTC quote, uses o
   engine.errors.spot='Current BTC feed unavailable';
   await assert.rejects(engine.start('live'));await engine.start('paper');await engine.attempt('paper');await engine.attempt('paper');
   const first=store.orderForRound('paper',start);assert.equal(store.orderCount('paper'),1);
-  assert.equal(first.strategyVersion,'PR-002');assert.equal(first.direction,'UP');assert.equal(first.signalRule,'previous_round_fixed_reverse');assert.equal(first.budget,10);assert.equal(first.price,.7);assert.match(first.entryReason,/官方最终结果 DOWN/);
+  assert.equal(first.strategyVersion,'PR-004');assert.equal(first.direction,'UP');assert.equal(first.signalRule,'previous_round_fixed_reverse');assert.equal(first.budget,10);assert.equal(first.price,.7);assert.match(first.entryReason,/官方最终结果 DOWN/);
   market(start+300);predict(start,'DOWN');await engine.attempt('paper');
   assert.equal(store.orderForRound('paper',start+300),null);
   market(start+600);predict(start+300,'DOWN');await engine.attempt('paper');
@@ -57,6 +57,53 @@ test('paper waits within the entry window for a best ask at or above the inclusi
   assert.match(store.logs('paper',10).map(row=>row.message).join(' '),/卖一价低于最低买价/);
   market(start,1,[{price:.40,size:100}]);await engine.attempt('paper');
   assert.ok(Math.abs(store.orderForRound('paper',start).price-.4)<1e-9);
+});
+
+test('the default window accepts an entry in the added five seconds',async t=>{
+  const {engine,store,market,official}=fixture(t);
+  official(start-300,'UP');
+  await engine.start('paper');
+  market(start,19,[{price:.5,size:100}]);
+  await engine.attempt('paper');
+  assert.equal(store.orderForRound('paper',start).direction,'DOWN');
+});
+
+test('upgrading a fixed 15-second account creates a new config and later preserves an explicit 15-second setting',t=>{
+  const {engine,store}=fixture(t);
+  store.db.prepare('DELETE FROM schema_migrations WHERE version=13').run();
+  store.db.prepare("INSERT INTO strategy_versions VALUES ('PR-002','old','old',0)").run();
+  engine.configure('paper',{...store.account('paper').config,entryWindow:15});
+  const old=store.account('paper').config;
+  const oldId=store.account('paper').configId;
+  store.migrate(':memory:');
+  assert.equal(store.account('paper').config.entryWindow,20);
+  assert.notEqual(store.account('paper').configId,oldId);
+  assert.equal(store.db.prepare('SELECT entry_window FROM strategy_configs WHERE id=?').get(oldId).entry_window,15);
+  engine.configure('paper',{...old,entryWindow:15});
+  store.migrate(':memory:');
+  new PreviousDirectionEngine(store,engine.venue);
+  assert.equal(store.account('paper').config.entryWindow,15);
+});
+
+test('the saved cutoff controls execution priority, market retry and entry independently of live settings',async t=>{
+  const {engine,store,market,official}=fixture(t);
+  const config=store.account('paper').config;
+  assert.throws(()=>engine.configure('paper',{...config,entryWindow:286}),/285/);
+  assert.throws(()=>engine.configure('paper',{...config,entryWindow:20.5}),/整数/);
+  engine.configure('paper',{...config,entryWindow:24});
+  const restarted=new PreviousDirectionEngine(store,engine.venue,{now:engine.now});
+  assert.equal(store.account('paper').config.entryWindow,24);
+  assert.equal(store.account('live').config.entryWindow,45);
+  official(start-300,'UP');
+  await restarted.start('paper');
+  market(start,24);restarted.market={...engine.market,active:false};restarted.books=engine.books;
+  assert.equal(restarted.hasExecutionPriority(),true);
+  assert.equal(restarted.marketPollInterval(start),1000);
+  market(start,25);restarted.market={...engine.market,active:false};restarted.books=engine.books;
+  assert.equal(restarted.hasExecutionPriority(),false);
+  assert.equal(restarted.marketPollInterval(start),10000);
+  await restarted.attempt('paper');
+  assert.equal(store.entryBlock('paper',start).code,'ENTRY_WINDOW_CLOSED');
 });
 
 for(const mode of ['paper','live'])test(mode+' saves and enforces custom price bounds across engine restarts',t=>{
@@ -173,7 +220,7 @@ test('previous-direction refuses earlier rounds, voids, prices over 0.70, depth 
   predict(start-600,'DOWN');await engine.start('paper');await engine.attempt('paper');assert.equal(engine.entryBlocks.paper.code,'PREVIOUS_DIRECTION_MISSING');
   predict(start-300,'UP');market(start,1,[{price:.71,size:1000}]);await engine.attempt('paper');assert.equal(store.orderCount('paper'),0);
   market(start,2,[{price:.5,size:5},{price:.71,size:1000}]);await engine.attempt('paper');assert.equal(engine.entryBlocks.paper.code,'EXECUTION_PRICE_LIMITED_DEPTH');
-  market(start,16);await engine.attempt('paper');assert.equal(engine.entryBlocks.paper.code,'ENTRY_WINDOW_CLOSED');
+  market(start,21);await engine.attempt('paper');assert.equal(engine.entryBlocks.paper.code,'ENTRY_WINDOW_CLOSED');
   market(start+300);official(start,null,'void');await engine.attempt('paper');assert.equal(engine.entryBlocks.paper.code,'PREVIOUS_ROUND_VOID');assert.equal(store.orderCount('paper'),0);
   assert.equal(apiPath('paper/start','/previous'),'/previous/api/paper/start');
 });
@@ -256,7 +303,8 @@ test('entry work runs while background history, spot refresh, settlement and bal
   market(start,3);assert.equal(engine.hasExecutionPriority(),true);
   await engine.tick();
   assert.deepEqual(events,['needed previous result','books','entry']);
-  market(start,16);assert.equal(engine.hasExecutionPriority(),false);
+  market(start,16);assert.equal(engine.hasExecutionPriority(),true);
+  market(start,21);assert.equal(engine.hasExecutionPriority(),false);
   market(start,289);assert.equal(engine.hasExecutionPriority(),true);
   events.length=0;await engine.tick();assert.deepEqual(events,[]);
 });

@@ -1,5 +1,14 @@
 # 官方市场与盘口连接恢复
 
+## 2026-12-01 参考价格迁移
+
+旧 RTDS 仍接受 WebSocket 连接，但订阅 Chainlink 价格会返回 HTTP 样式的错误码 `400`，提示前往 PolyBolt。此前重连仍使用原地址，并忽略了订阅错误，页面持续计算最后一笔报价的年龄。本机最后一笔旧报价为北京时间 2026-11-30 21:48:55。当前 BTC 五分钟市场仍以 Chainlink 60 秒 TWAP 为参考。
+
+- 服务使用 `wss://ws-live-v2.polymarket.com/ws`，以 CLOB API Key、Secret、Passphrase 加 Chainlink Data Streams 的 Username 鉴权，然后订阅 `price.crypto.twap`、`btcusd`、`window_seconds: 60` 和 `provider: chainlink`。核对订阅方确认的供应商和数据帧的来源、时间、BTC 代码及 TWAP 窗口。PolyBolt 的高精度报价采用十进制字符串。凭据只从本机环境读取，错误码可见，原始鉴权请求与响应不输出。
+- 凭据缺失或实时流不可用时，备用接口为 Polymarket 网站的 `/api/crypto/price-history`，带 `historySeed=true`、`twapEnabled=true` 和 `twapLookbackSeconds=60`。每次只读取最近一小段，支持开盘边界前后的连续采样。全站共享一个在途请求，超时 2500 毫秒，至少间隔 1500 毫秒。429 尊重 `Retry-After` 且至少冷却 5 秒，403 冷却 30 秒。实时报价恢复后暂停备用轮询。
+- 策略和当前预测仍要求原始报价足够新鲜，阈值为 6 秒。缓存旧点保留原时间，接口失败不会把错误或空结果当作报价。起始价、最终结算和盘口各走原查询。实时流缺失时同步保留盘口与下单优先级，备用请求由共享组件发起，开盘保护依旧限制历史补拉等低优先级任务。
+- 在 `.env` 配置四个 `POLYBOLT_*` 变量后，重启本地服务。连接面板分别显示「PolyBolt 实时报价」或「官方 TWAP 历史接口（备用）」。实盘钱包及自动兑换配置见 [README](../README.md)，PolyBolt 协议见 [官方迁移文档](https://docs.polymarket.com/migrate/rtds-to-polybolt)。
+
 ## 现象及诊断（2026-11-25）
 
 用户看到「等待本场市场；fetch failed」。该面板分号前是市场发现状态，分号后是盘口状态；此组合的 `fetch failed` 来自盘口查询，不代表两项都失败。排查时各页面均已恢复，原日志只保存顶层错误，无法再还原那一次失败的DNS、代理或远端连接原因。近期另有历史预测查询HTTP429，不能直接认定它就是这次盘口失败的原因。
